@@ -347,11 +347,13 @@ let dcsock;
 let e_dcstat = document.getElementById("dcstat");
 let dctry_ts = Date.now();
 let is_nonce_dc = true;
+let has_authed=false;
 
 async function dcmessagehandle(e) {
   if (is_nonce_dc) {
     // it is garanteed to be the nonce
     is_nonce_dc = false;
+    has_authed=true;
     const hmacKey = await crypto.subtle.importKey(
       "raw",
       await sha256_hash(argon_hash + "-auth-dc"),
@@ -406,7 +408,7 @@ async function handleSockConn() {
   dcsock.onmessage = dcmessagehandle;
   dcsock.onopen = dcready;
   dcsock.onclose = () => {
-    if (!is_nonce_dc && Date.now() - reconn_cltm < 600 * 1000) {
+    if (has_authed && Date.now() - reconn_cltm < 600 * 1000) {
       handleSockConn(dcurl, false);
     }
     reconn_cltm = Date.now();
@@ -464,12 +466,15 @@ async function sigmsg(e) {
             reconn_cltm = Date.now();
             is_nonce_dc = false;
             nconn = true;
+            has_authed=false;
             handleSockConn();
           } else if (dcsock.readyState != 1) {
+            dcsock.onclose = null;
             dcsock.close();
             reconn_cltm = Date.now();
             is_nonce_dc = false;
             nconn = true;
+            has_authed=false;
             handleSockConn();
           }
         }
