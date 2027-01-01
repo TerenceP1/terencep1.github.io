@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Local char maker ai</title>
+        <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+        <script src="coi-serviceworker.js"></script>
+    </head>
+    <body>
+        <h1>A simple AI I trained running locally</h1>
+        <h2>Pick something to start the AI off with</h2>
+        <textarea id="maint">Lily was a silly girl.</textarea>
+        <br>
+        <button id="gen" onclick="gen()" disabled>Generate</button>
+        <p id="out">Loading model...</p>
+        <button id="argmax" onclick="argmaxToggle();">Turn argmax on</button>
+        <br>
+        <label>Temperature: </label>
+        <input id="temp" type="number" value="0.72">
+        <br>
+        <label>Top p: </label>
+        <input id="topp" type="number" value="0.88">
+        <script>
+            let session;
+            ort.env.wasm.numThreads = 16;
+
+            let getE=(...a)=>document.getElementById(...a);
+                async function loadModel() {
+                    session = await ort.InferenceSession.create(
+                        "./charmaker.onnx",
+                        { executionProviders: ["wasm"],
+                            externalData: [
+                                {
+                                    // Must match the location stored inside the ONNX model.
+                                    path: "charmaker.onnx.data",
+                                    // URL of the file being served.
+                                    data: "./charmaker.onnx.data"
+                                }
+                            ] }
+                    );
+                    console.log("Model loaded!");
+                    getE("out").innerText="Ready";
+                    getE("gen").removeAttribute("disabled");
+                }
+                loadModel();
+                    let gid=0;
+                    let argmax=false;
+                    function argmaxToggle(){
+                        if (argmax){
+                            getE("argmax").innerText="Turn argmax on";
+                            argmax=false;
+                        }
+                        else{
+                            getE("argmax").innerText = "Turn argmax off";
+                            argmax = true;
+                        }
+                    }
+                    function softmax(logits, temperature = 1) {
+                        const scaled = logits.map(x => x / temperature);
+                        const max = Math.max(...scaled);
+
+                        const exps = scaled.map(x => Math.exp(x - max));
+                        const sum = exps.reduce((a, b) => a + b, 0);
+
+                        return exps.map(x => x / sum);
+                    }
+                    function sampleTopP(probs, topP = 0.9) {
+                            // 1. Pair each probability with its original index and sort descending
+                            const sorted = probs
+                                .map((prob, index) => ({ prob, index }))
+                                .sort((a, b) => b.prob - a.prob);
+
+                            // 2. Keep tokens until cumulative probability passes topP
+                            // (Always includes the #1 token and the token that crosses the threshold)
+                            const kept = [];
+                            let cumulative = 0;
+
+                            for (const item of sorted) {
+                                kept.push(item);
+                                cumulative += item.prob;
+                                if (cumulative > topP) break;
+                            }
+
+                            // 3. Re-normalize and sample (equivalent to torch.multinomial)
+                            const totalProb = kept.reduce((sum, item) => sum + item.prob, 0);
+                            let r = Math.random() * totalProb;
+
+                            for (const item of kept) {
+                                r -= item.prob;
+                                if (r <= 0) return item.index;
+                            }
+
+                            return kept[kept.length - 1].index; // Floating-point fallback
+                        }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+                    async function gen(){
+                        gid+=1;
+                        let fr=gid;
+                        let pr=getE('maint').value;
+                        getE('out').innerText=pr;
+                        let iarr= [];
+                        for (let i=0;i<pr.length;i++){
+                            iarr.push(BigInt(pr.codePointAt(i)));
+                        }
+                        let x = new ort.Tensor(
+                            "int64",
+                            BigInt64Array.from(iarr),
+                            [1, pr.length]
+                        );
+                        let hidden = new ort.Tensor(
+                            "float32",
+                            new Float32Array(3 * 1 * 384), // initialized to zero
+                            [3, 1, 384]
+                        );
+                        let temp = parseFloat(getE("temp").value);
+                        let topp = parseFloat(getE("topp").value);
+                        // let results = await session.run({
+                        //     x: x,
+                        //     hidden: hidden
+                        // });
+                        for (const char of Array.from(pr)) {
+                            const id = char.codePointAt(0);
+
+                            const x = new ort.Tensor(
+                                "int64",
+                                BigInt64Array.from([BigInt(id)]),
+                                [1, 1]
+                            );
+
+                            results = await session.run({ x, hidden });
+                            hidden = results.next_hidden;
+                        }
+                        let txt=pr;
+
+                        //hidden= results.next_hidden;
+                        let samp;
+                        while (gid==fr){
+                            // sample out
+                            const [batchSize, seqLen, vocabSize] = results.logits.dims;
+                            const data = results.logits.data;
+
+                            const lastLogits = data.slice(
+                                (seqLen - 1) * vocabSize,
+                                seqLen * vocabSize
+                            );
+                            let probs=softmax(lastLogits,temp);
+                            //console.log(probs);
+                            if (argmax){
+                                let best=0;
+                                for (let i=0;i<128;i++){
+                                    if (probs[i]>best){
+                                        best=probs[i];
+                                        samp=i;
+                                    }
+                                }
+                            }
+                            else{
+                                samp= sampleTopP(Array.from(probs),topp);
+                            }
+                            console.log(samp, String.fromCharCode(samp));
+                            if (samp==1){
+                                getE('out').innerText+=" <end>";
+                                break;
+                            }
+                            txt += String.fromCharCode(samp);
+                            getE('out').innerText=txt;
+                            x = new ort.Tensor(
+                                "int64",
+                                BigInt64Array.from([BigInt(samp)]),
+                                [1, 1]
+                            );
+                            await sleep(3);
+                            results = await session.run({
+                                x: x,
+                                hidden: hidden
+                            });
+                            hidden = results.next_hidden;
+                        }
+                    }
+                    
+        </script>
+
+    </body>
+</html>
